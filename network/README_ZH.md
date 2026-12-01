@@ -14,6 +14,7 @@
   - [3. 带宽自适应拥塞控制 (`BBCongestion`)](#3-带宽自适应拥塞控制-bbcongestion)
   - [4. SOCKS5 代理实现](#4-socks5-代理实现)
 - [支持协议一览](#支持协议一览)
+- [协议覆盖矩阵](#协议覆盖矩阵)
 - [使用范例](#使用范例)
   - [Echo 服务端与客户端 (KCP / QUIC / TCP / RUDP)](#echo-服务端与客户端-kcp--quic--tcp--rudp)
   - [带密码认证的 SOCKS5 服务端](#带密码认证的-socks5-服务端)
@@ -88,6 +89,29 @@ type Conn interface {
 | **`wss`** | 可靠 | 验证证书的 TLS WebSocket 字节流；可配置 CA、证书、主机名和路径。[接口与可运行示例](#wss-字节流传输)。 | TLS / TCP |
 
 ---
+
+## 协议覆盖矩阵
+
+`SupportProtos()` / `NewConn` 中的每个协议都必须出现在这张矩阵里。源数据在 `protocol_coverage_test.go` 的 `protocolCoverageMatrix`。`TestProtocolCoverageMatrix` 会把它与 `SupportProtos()`、`.github/workflows/protocols.yml`、`scripts/test-portable.py` 以及 benchmark 注册对照，有遗漏即失败，避免新协议被悄悄漏掉。
+
+`go.yml`（以及 `race-slow`）会随 `./network` 跑该测试；跨平台便携门禁也会跑 `^TestProtocolCoverage`。需要 raw socket 的协议只在 Linux AMD64 特权任务中覆盖。
+
+| 协议 | 可靠 | `protocols.yml`（Linux AMD64） | `test-portable.py` | 60s WAN bench | 损伤路径 | 说明 |
+|---|---|---|---|---|---|---|
+| **`tcp`** | 是 | `TestTcpListenCloseJoinEcho`（无特权） | 是 | 否 | `tc-tcp`（带宽饱和测试还可走用户态 TCP 限速代理） | 内核 TCP 基线，有意不进入 2026-09-19 WAN 对照表。无已公布 WAN 数字。 |
+| **`udp`** | 否 | `TestUdpCloseJoinEcho` | 是 | 否 | — | 不可靠数据报。 |
+| **`rudp`** | 是 | `TestRudpAcceptImmediateReadWrite` | 是 | 是 | 用户态 UDP netem 代理 | 数字见 2026-09-19 表。 |
+| **`kcp`** | 是 | `TestKcp(AcceptImmediateReadWrite\|FecLoopback)` | 是 | 是 | 用户态 UDP netem 代理 | 数字见 2026-09-19 表。 |
+| **`quic`** | 是 | `TestQuicAcceptImmediateReadWrite` | 是 | 是 | 用户态 UDP netem 代理 | 数字见 2026-09-19 表。 |
+| **`rhttp`** | 是 | `TestRhttpH(1\|2C)ReusesConnection` | 是 | 是 | 内核 `tc netem`（按 TCP 端口；纯限速时可用用户态 TCP 代理） | 数字见 2026-09-19 表。 |
+| **`wss`** | 是 | `^TestWss`（本地生成证书） | 是 | 否 | 理论上可走 `tc-tcp`，但 Listen 需要通用 WAN 装备未安装的 TLS 证书 | `BenchmarkWssLoopbackThroughput`（回环、无 WAN netem）。无已公布 WAN 数字。 |
+| **`rdns`** | 是 | `^TestRdns`（含弱网回归） | 是 | 否 | —（不得落入默认 UDP netem） | DNS 隧道（CutSize 很小、客户端轮询）不宜与 rudp/kcp 做批量下载对照。专用 hook 为 `BenchmarkRdnsLoopbackThroughput`。无已公布 WAN 数字。 |
+| **`ricmp`** | 是 | 特权 IPv4/IPv6 立即收发 + `DgramClientIPv4` | **否** | 是 | 内核 `tc netem`（按 ICMP 协议） | 数字见 2026-09-19 表。仅 Linux AMD64 `CAP_NET_RAW`。 |
+| **`faketcp`** | 是 | 特权 IPv4/IPv6 立即收发 + `RejectForeignPacket` + `ReliableLargeEcho` | **否** | 是 | 内核 `tc netem`（按 TCP 端口，原始 `IPPROTO_TCP`，**不是**内核 TCP 套接字，也**不能**走用户态 TCP/UDP 代理） | 已接入 `BenchmarkReliableThroughput`；尚无已公布数字。仅 Linux AMD64 `CAP_NET_RAW`。 |
+
+`ipv6_test.go` 的回环帮手覆盖 `tcp`、`udp`、`rudp`、`kcp`、`quic`、`rhttp`。`ricmp` 与 `faketcp` 在协议矩阵里有各自的特权 IPv6 测试。`wss` / `rdns` 未加入该共享 IPv6 帮手（协议选择器不允许 skip，没有 IPv6 回环时便携门禁会失败）。
+
+完整测试、静态检查、完整竞态、夜间 fuzz 和大端检查仍由独立工作流执行。带宽饱和测试 `TestReliableBandwidthSaturation` 是可选长测，不能替代上面的矩阵。
 
 ## 使用范例
 
@@ -316,7 +340,7 @@ WSS 加密应用数据，但不会隐藏 IP 地址、TLS 握手元数据、流�
 
 ## 可靠协议下载速度 Benchmark
 
-按顺序测 **rudp → kcp → quic → rhttp → ricmp** 单连接下载吞吐（MB/s）。
+按覆盖矩阵中 `WANBench=true` 的协议顺序测单连接下载吞吐（MB/s）：**rudp → kcp → quic → rhttp → ricmp → faketcp**。见[协议覆盖矩阵](#协议覆盖矩阵)。
 
 ### 测试方法
 
@@ -326,7 +350,7 @@ WSS 加密应用数据，但不会隐藏 IP 地址、TLS 握手元数据、流�
 4. 跑满 **1 分钟** 后停止测试。
 5. 统计公式：`MB/s = 校验通过字节 / 60 / (1024 * 1024)`。
 
-*说明：`FrameMgr` 为 rudp/ricmp 内部核心组件，不单独列出对比。裸 `tcp` 未纳入对比。`ricmp` 需要 `CAP_NET_RAW` 权限。*
+*说明：`FrameMgr` 为 rudp/ricmp/rdns/faketcp 内部核心组件，不单独列出对比。裸 `tcp` 与 `wss` 不进入本 60s WAN 对照（见[协议覆盖矩阵](#协议覆盖矩阵)）。`rdns` 改为专项回环 bench，因为 DNS 隧道不宜做批量下载对照。`ricmp` 与 `faketcp` 需要 `CAP_NET_RAW`。*
 
 ### 模拟链路环境
 
@@ -337,7 +361,7 @@ WSS 加密应用数据，但不会隐藏 IP 地址、TLS 握手元数据、流�
 | 丢包率 | 0% / 10% / 50% |
 | 载荷分块 | 固定 1024 字节（严格校验内容） |
 | 持续时长 | 60s |
-| 模拟工具 | `rudp` / `kcp` / `quic`：用户态 **UDP** netem 代理；`rhttp`：内核 **tc netem**（按 TCP 端口过滤）；`ricmp`：内核 **tc netem**（按 ICMP 协议过滤） |
+| 模拟工具 | `rudp` / `kcp` / `quic`：用户态 **UDP** netem 代理；`rhttp`：内核 **tc netem**（按 TCP 端口过滤）；`ricmp`：内核 **tc netem**（按 ICMP 协议过滤）；`faketcp`：内核 **tc netem**（按 TCP 端口过滤原始 `IPPROTO_TCP` 包，不是内核 TCP 套接字） |
 
 *系统依赖：`iproute-tc`、`kernel-modules-extra`（`sch_netem`），需要 root 权限。tc netem 设置 `limit 100000`，避免默认队列长度在高吞吐下产生非预期溢出丢包。*
 
@@ -347,9 +371,14 @@ WSS 加密应用数据，但不会隐藏 IP 地址、TLS 握手元数据、流�
 # 执行全部可靠协议基准测试：
 go test ./network/ -run='^$' -bench=BenchmarkReliableThroughput -benchtime=1x -timeout 90m -benchmem
 
-# 单独测试 ricmp 或 rhttp：
+# 单独测试 ricmp、rhttp 或 faketcp：
 go test ./network/ -run='^$' -bench=BenchmarkReliableThroughput/ricmp -benchtime=1x -timeout 30m
 go test ./network/ -run='^$' -bench=BenchmarkReliableThroughput/rhttp -benchtime=1x -timeout 30m
+go test ./network/ -run='^$' -bench=BenchmarkReliableThroughput/faketcp -benchtime=1x -timeout 30m
+
+# 未进入 60s WAN 对照的协议，使用专项回环 bench：
+go test ./network/ -run='^$' -bench=BenchmarkRdnsLoopbackThroughput -benchtime=1x -timeout 5m
+go test ./network/ -run='^$' -bench=BenchmarkWssLoopbackThroughput -benchtime=1x -timeout 5m
 ```
 
 ### FrameMgr / BBCongestion 微基准
@@ -383,8 +412,19 @@ benchstat old.txt new.txt
 | **`rhttp`** | 0.08 | 0.06 | *Skip* |
 | **`ricmp`** | 5.07 | 2.51 | 0.00 |
 
+上表是 2026-09-19 已公布的一次跑数，保持不动。之后接入装备、或已在[协议覆盖矩阵](#协议覆盖矩阵)登记但未进入本次 WAN 对照的协议，**尚无已公布数字**：
+
+| 协议 | 状态 |
+|---|---|
+| **`faketcp`** | 已进入 `BenchmarkReliableThroughput`（原始 `IPPROTO_TCP` 上的 tc-tcp）。尚无已公布 MB/s。 |
+| **`rdns`** | 不进入 60s WAN 对照（DNS 隧道瓶颈）。使用 `BenchmarkRdnsLoopbackThroughput`。尚无已公布 MB/s。 |
+| **`wss`** | 不进入 60s WAN 对照（需要 TLS 证书）。使用 `BenchmarkWssLoopbackThroughput`。尚无已公布 MB/s。 |
+| **`tcp`** | 有意不进入本 WAN 对照（内核基线）。无已公布 WAN MB/s。 |
+| **`udp`** | 不可靠，不是下载吞吐协议。 |
+
 - **`rhttp @ 50%`**：短连接 HTTP 配合极端高丢包率，握手频繁重试超时，故标记为 `Skip`。
 - **`ricmp`**：与 `rudp` 共享 `FrameMgr` 引擎，但下行支持 ICMP 直接推送；链路采用内核 `tc netem` 过滤。
+- **`faketcp`**：与 `rudp` 使用同一套 FrameMgr ARQ，只是承载在真实 TCP 头下。损伤走按 TCP 端口的内核 `tc netem`；未公布的跑数不要直接与上表对比。
 
 ### 分析结论
 
@@ -403,10 +443,12 @@ FrameMgr ARQ 可在存活会话内恢复短暂丢包，但不提供自动重连�
 超时终止后，必须显式重新 `Dial` 创建新会话，原字节流不会续传。回归测试还验证
 重新拨号会创建新会话，以及向已关闭的连接写入会失败。
 
-`Protocols` CI 工作流按 tcp/udp/rudp/kcp/quic/rhttp/wss/rdns/ricmp/faketcp 命名矩阵条目。
-RDNS 条目包含弱网回归；WSS 使用本地生成的测试证书。每个条目都要求实际运行并通过
-测试，匹配为空或有跳过测试时均失败。原始 ICMP 与原始 TCP（`faketcp`）使用 `CAP_NET_RAW`
-在 Linux AMD64 上运行，覆盖 IPv4/IPv6；不加入跨平台便携门禁。完整测试及覆盖率、静态检查、完整竞态检测和大端检查仍由独立任务执行。
+`Protocols` CI 工作流按 tcp/udp/rudp/kcp/quic/rhttp/wss/rdns/ricmp/faketcp 命名矩阵条目，
+并与[协议覆盖矩阵](#协议覆盖矩阵)对齐（源数据在 `protocol_coverage_test.go`）。
+RDNS 条目包含弱网回归；WSS 使用本地生成的测试证书；FAKETCP 特权条目包含大包回显。
+每个条目都要求实际运行并通过测试，匹配为空或有跳过测试时均失败。原始 ICMP 与原始 TCP
+（`faketcp`）使用 `CAP_NET_RAW` 在 Linux AMD64 上运行，覆盖 IPv4/IPv6；不加入跨平台便携门禁。
+完整测试及覆盖率、静态检查、完整竞态检测和大端检查仍由独立任务执行。
 
 ## CI 跨平台验证
 
