@@ -435,8 +435,29 @@ func repoRoot(t *testing.T) string {
 
 var protocolsYMLRe = regexp.MustCompile(`(?m)^[ \t]+- protocol: ([a-z0-9]+)\n[ \t]+selector: '([^']*)'`)
 
+func TestParseProtocolsYMLAcceptsCRLF(t *testing.T) {
+	root := repoRoot(t)
+	body, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "protocols.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf := parseProtocolsYML(t, string(body))
+	normalized := strings.ReplaceAll(string(body), "\r\n", "\n")
+	crlfBody := strings.ReplaceAll(normalized, "\n", "\r\n")
+	crlf := parseProtocolsYML(t, crlfBody)
+	if len(lf) != len(protocolCoverageMatrix) || len(crlf) != len(lf) {
+		t.Fatalf("lf=%d crlf=%d matrix=%d", len(lf), len(crlf), len(protocolCoverageMatrix))
+	}
+	for name, sel := range lf {
+		if crlf[name] != sel {
+			t.Errorf("%s: lf=%q crlf=%q", name, sel, crlf[name])
+		}
+	}
+}
+
 func parseProtocolsYML(t *testing.T, body string) map[string]string {
 	t.Helper()
+	body = strings.ReplaceAll(body, "\r\n", "\n")
 	out := make(map[string]string)
 	matches := protocolsYMLRe.FindAllStringSubmatch(body, -1)
 	if len(matches) == 0 {
