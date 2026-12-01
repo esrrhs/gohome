@@ -51,7 +51,7 @@ type Conn interface {
 
 ### 2. 可靠分帧管理器 (`FrameMgr`)
 
-`FrameMgr` 是自研可靠协议（`rudp`、`ricmp` 与 `rdns`）的底层传输引擎，核心特性包括：
+`FrameMgr` 是自研可靠协议（`rudp`、`ricmp`、`rdns` 与 `faketcp`）的底层传输引擎，核心特性包括：
 - **滑动窗口 ARQ**：支持序列号环形回绕距离计算（`sendIdRank`）、选择性确认（ACK）与空洞重传请求节流（`reqmap`）。
 - **动态内联压缩**：当载荷大小超过阈值时，自动采用 **Zstd** 算法进行动态压缩与解压。
 - **保活探活与 RTT 跟踪**：内置周期性 Ping/Pong 及心跳检测包，准确测量链路延迟并及时识别僵尸连接。
@@ -82,6 +82,7 @@ type Conn interface {
 | **`quic`** | 可靠 | 现代多路复用协议（`quic-go`），单 Stream 原生传输并显式管理底层 UDP Socket 生命周期。 | UDP Datagram |
 | **`rudp`** | 可靠 | 基于 `FrameMgr` 与 `BBCongestion` 的轻量可靠 UDP，在 Linux 下支持 `sendmmsg` 批量发送。 | UDP Datagram |
 | **`ricmp`** | 可靠 | 基于 ICMP Echo 报文构建的隐蔽可靠通信信道（需 `CAP_NET_RAW` 特权）。 | Raw ICMP Socket |
+| **`faketcp`** | 可靠 | 在真实 TCP 头下承载 rudp 的 FrameMgr ARQ，线上 IP 协议是 TCP 而非 UDP。Linux 原始 `IPPROTO_TCP` 套接字需 `CAP_NET_RAW`。内核针对这些端口发出的 RST 会被忽略；如需对外隐藏 RST，请丢弃出站 RST。Windows/macOS：`NewConn` 可用，`Dial`/`Listen` 返回错误。 | Raw TCP Socket |
 | **`rhttp`** | 可靠 | 基于 HTTP 请求轮询与推送的可靠穿透通道，连接池复用并带超时硬限制。 | HTTP / TCP |
 | **`rdns`** | 可靠 | 基于 FrameMgr ARQ 的 DNS 隧道（TXT/NULL 查询响应）。CutSize 很小；可选 AES-GCM PSK。DNS 元数据仍可见。 | UDP DNS |
 | **`wss`** | 可靠 | 验证证书的 TLS WebSocket 字节流；可配置 CA、证书、主机名和路径。[接口与可运行示例](#wss-字节流传输)。 | TLS / TCP |
@@ -101,7 +102,7 @@ import (
 )
 
 func main() {
-	proto := "kcp" // 可随时替换为 "tcp", "rudp", "quic" 等
+	proto := "kcp" // 可随时替换为 "tcp", "rudp", "quic", "faketcp" 等
 
 	// 1. 服务端监听
 	serverDriver, _ := network.NewConn(proto)
@@ -402,19 +403,19 @@ FrameMgr ARQ 可在存活会话内恢复短暂丢包，但不提供自动重连�
 超时终止后，必须显式重新 `Dial` 创建新会话，原字节流不会续传。回归测试还验证
 重新拨号会创建新会话，以及向已关闭的连接写入会失败。
 
-`Protocols` CI 工作流按 tcp/udp/rudp/kcp/quic/rhttp/wss/rdns/ricmp 命名矩阵条目。
+`Protocols` CI 工作流按 tcp/udp/rudp/kcp/quic/rhttp/wss/rdns/ricmp/faketcp 命名矩阵条目。
 RDNS 条目包含弱网回归；WSS 使用本地生成的测试证书。每个条目都要求实际运行并通过
-测试，匹配为空或有跳过测试时均失败。原始 ICMP 使用 `CAP_NET_RAW` 运行，覆盖
-IPv4/IPv6。完整测试及覆盖率、静态检查、完整竞态检测和大端检查仍由独立任务执行。
+测试，匹配为空或有跳过测试时均失败。原始 ICMP 与原始 TCP（`faketcp`）使用 `CAP_NET_RAW`
+在 Linux AMD64 上运行，覆盖 IPv4/IPv6；不加入跨平台便携门禁。完整测试及覆盖率、静态检查、完整竞态检测和大端检查仍由独立任务执行。
 
 ## CI 跨平台验证
 
-| 平台 / Runner | TCP / UDP / RUDP / KCP / QUIC | RHTTP H1/H2C | WSS / RDNS | RICMP 权限 |
+| 平台 / Runner | TCP / UDP / RUDP / KCP / QUIC | RHTTP H1/H2C | WSS / RDNS | RICMP / FAKETCP 权限 |
 |---|---|---|---|---|
-| Linux AMD64 / `ubuntu-latest` | race 集成测试 | race 集成测试 | 全部专项测试（含 RDNS 弱网） | 保留特权 IPv4/IPv6、ping-dgram；`CAP_NET_RAW`，`setcap` 失败则 sudo，并设置 `ping_group_range` |
-| Windows AMD64 / `windows-latest` | 原生 race 集成测试 | 原生 race 集成测试 | 全部专项 race 测试（含 RDNS 弱网） | 明确不运行 raw ICMP，不承诺该平台特权覆盖 |
-| macOS ARM64 / `macos-latest` | 原生 race 集成测试 | 原生 race 集成测试 | 全部专项 race 测试（含 RDNS 弱网） | 明确不运行 raw ICMP，不执行 Linux 权限配置 |
-| Linux ARM64 / `ubuntu-24.04-arm` | 原生 race 集成测试 | 原生 race 集成测试 | 全部专项 race 测试（含 RDNS 弱网） | 明确不运行；特权覆盖保留在 Linux AMD64 |
+| Linux AMD64 / `ubuntu-latest` | race 集成测试 | race 集成测试 | 全部专项测试（含 RDNS 弱网） | 保留特权 IPv4/IPv6、ping-dgram；`CAP_NET_RAW`，`setcap` 失败则 sudo，并设置 `ping_group_range`。FAKETCP 原始 TCP IPv4/IPv6 走同一 `CAP_NET_RAW` 路径（不需要 `ping_group_range`） |
+| Windows AMD64 / `windows-latest` | 原生 race 集成测试 | 原生 race 集成测试 | 全部专项 race 测试（含 RDNS 弱网） | 明确不运行 raw ICMP / FAKETCP，不承诺该平台特权覆盖 |
+| macOS ARM64 / `macos-latest` | 原生 race 集成测试 | 原生 race 集成测试 | 全部专项 race 测试（含 RDNS 弱网） | 明确不运行 raw ICMP / FAKETCP，不执行 Linux 权限配置 |
+| Linux ARM64 / `ubuntu-24.04-arm` | 原生 race 集成测试 | 原生 race 集成测试 | 全部专项 race 测试（含 RDNS 弱网） | 明确不运行 raw ICMP / FAKETCP；特权覆盖保留在 Linux AMD64 |
 
 新矩阵 `fail-fast: false`；每个条目必须有真实通过测试，匹配为空或有 skip 均失败。
 新原生任务构建全部包，并运行 `list`、`lru`、`pool`、`dns/cache`、`dns/matcher`、

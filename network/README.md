@@ -52,7 +52,7 @@ type Conn interface {
 
 ### 2. Reliable Frame Manager (`FrameMgr`)
 
-`FrameMgr` is the underlying engine for custom reliable protocols (`rudp`, `ricmp`, and `rdns`). It implements:
+`FrameMgr` is the underlying engine for custom reliable protocols (`rudp`, `ricmp`, `rdns`, and `faketcp`). It implements:
 - **Sliding Window ARQ**: Packet sequencing with wrap-around-aware ring indexing (`sendIdRank`), selective ACKs, and hole-targeted retransmission requests (`reqmap`).
 - **Dynamic Compression**: Automatic inline payload compression using **Zstd** when payload size exceeds configurable thresholds.
 - **Keep-Alive & RTT Tracking**: Periodic ping/pong and heartbeat messages to track latency and detect stale connections.
@@ -83,6 +83,7 @@ Standard-compliant implementation of **RFC 1928** and **RFC 1929**:
 | **`quic`** | Reliable | Modern multiplexed transport (`quic-go`) with single-stream abstraction and explicit UDP socket lifecycle. | UDP Datagram |
 | **`rudp`** | Reliable | Lightweight custom reliable UDP powered by `FrameMgr` and `BBCongestion` (uses `sendmmsg` batching on Linux). | UDP Datagram |
 | **`ricmp`** | Reliable | Covert reliable transport over ICMP Echo packets (requires `CAP_NET_RAW` privileges). | Raw ICMP Socket |
+| **`faketcp`** | Reliable | FrameMgr ARQ (the rudp stack) carried under a real TCP header so the on-wire IP protocol is TCP, not UDP. Linux raw `IPPROTO_TCP` sockets require `CAP_NET_RAW`. Kernel RSTs for these ports are ignored; drop outbound RST to hide them from the path. Windows/macOS: `NewConn` works, `Dial`/`Listen` return an error. | Raw TCP Socket |
 | **`rhttp`** | Reliable | Reliable bi-directional data tunnel layered over repeated HTTP requests with connection pooling and server timeouts. | HTTP / TCP |
 | **`rdns`** | Reliable | FrameMgr ARQ tunnel over DNS queries/responses (TXT or NULL). Tiny CutSize; optional AES-GCM PSK. DNS metadata stays visible. | UDP DNS |
 | **`wss`** | Reliable | Verified TLS WebSocket byte stream; configurable CA, certificate, hostname and path. [API and runnable example](#wss-byte-stream-transport). | TLS / TCP |
@@ -96,9 +97,9 @@ privileged or kernel-dependent feature works on every OS. Native jobs use `-race
 on all three targets (supported by Go); selectors must run real tests and any
 skipped test fails the entry. Matrix jobs use `fail-fast: false`.
 
-| Platform / runner | TCP, UDP, RUDP, KCP, QUIC | RHTTP (H1/H2C) | WSS | RDNS | RICMP / privileges |
+| Platform / runner | TCP, UDP, RUDP, KCP, QUIC | RHTTP (H1/H2C) | WSS | RDNS | RICMP / FAKETCP / privileges |
 |---|---|---|---|---|---|
-| Linux AMD64 / `ubuntu-latest` | Race integration | Race integration | All WSS tests | All RDNS tests incl. weak links | Privileged IPv4/IPv6 + ping-dgram; `CAP_NET_RAW` via `setcap` (sudo fallback), `ping_group_range` |
+| Linux AMD64 / `ubuntu-latest` | Race integration | Race integration | All WSS tests | All RDNS tests incl. weak links | Privileged IPv4/IPv6 + ping-dgram; `CAP_NET_RAW` via `setcap` (sudo fallback), `ping_group_range`. FAKETCP raw TCP IPv4/IPv6 with the same `CAP_NET_RAW` path (no `ping_group_range`) |
 | Windows AMD64 / `windows-latest` | Native race integration | Native race integration | All WSS tests (race) | All RDNS tests incl. weak links (race) | Explicitly omitted; no raw-socket coverage promised |
 | macOS ARM64 / `macos-latest` | Native race integration | Native race integration | All WSS tests (race) | All RDNS tests incl. weak links (race) | Explicitly omitted; no Linux `setcap`/`sysctl` setup |
 | Linux ARM64 / `ubuntu-24.04-arm` | Native race integration | Native race integration | All WSS tests (race) | All RDNS tests incl. weak links (race) | Explicitly omitted; privileged coverage stays on Linux AMD64 |
@@ -133,7 +134,7 @@ import (
 )
 
 func main() {
-	proto := "kcp" // easily switch to "tcp", "rudp", "quic", etc.
+	proto := "kcp" // easily switch to "tcp", "rudp", "quic", "faketcp", etc.
 
 	// 1. Listen
 	serverDriver, _ := network.NewConn(proto)
@@ -444,8 +445,10 @@ after Close/terminal timeout, explicitly Dial again to create a fresh session;
 old byte streams are not resumed. The regression also verifies fresh-session
 redial and that writes to a closed stream fail.
 
-The `Protocols` CI workflow has named tcp/udp/rudp/kcp/quic/rhttp/wss/rdns/ricmp
+The `Protocols` CI workflow has named tcp/udp/rudp/kcp/quic/rhttp/wss/rdns/ricmp/faketcp
 matrix entries. RDNS includes the weak-network regression; WSS uses generated
 local test certificates. Every entry checks that real tests ran and passed,
-rejecting empty selectors and skips. Raw ICMP runs with CAP_NET_RAW (IPv4/IPv6).
+rejecting empty selectors and skips. Raw ICMP and raw TCP (`faketcp`) run with
+CAP_NET_RAW (IPv4/IPv6) on Linux AMD64 only; they are not added to the portable
+cross-platform gate.
 Full-suite coverage, lint, full race and Big Endian checks remain separate.

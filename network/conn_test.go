@@ -5,7 +5,7 @@ import (
 )
 
 func TestNewConn(t *testing.T) {
-	validProtos := []string{"tcp", "udp", "rudp", "ricmp", "kcp", "quic", "rhttp", "rdns", "wss"}
+	validProtos := []string{"tcp", "udp", "rudp", "ricmp", "kcp", "quic", "rhttp", "rdns", "wss", "faketcp"}
 
 	for _, proto := range validProtos {
 		conn, err := NewConn(proto)
@@ -21,7 +21,7 @@ func TestNewConn(t *testing.T) {
 	}
 
 	// Test case insensitivity
-	for _, proto := range []string{"TCP", "Udp", "RUDP", "KCP", "QUIC"} {
+	for _, proto := range []string{"TCP", "Udp", "RUDP", "KCP", "QUIC", "FAKETCP"} {
 		conn, err := NewConn(proto)
 		if err != nil {
 			t.Fatalf("NewConn(%q) returned error: %v", proto, err)
@@ -43,14 +43,15 @@ func TestNewConn(t *testing.T) {
 
 func TestSupportReliableProtos(t *testing.T) {
 	expected := map[string]bool{
-		"tcp":   true,
-		"rudp":  true,
-		"ricmp": true,
-		"kcp":   true,
-		"quic":  true,
-		"rhttp": true,
-		"rdns":  true,
-		"wss":   true,
+		"tcp":     true,
+		"rudp":    true,
+		"ricmp":   true,
+		"kcp":     true,
+		"quic":    true,
+		"rhttp":   true,
+		"rdns":    true,
+		"wss":     true,
+		"faketcp": true,
 	}
 
 	protos := SupportReliableProtos()
