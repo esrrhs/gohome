@@ -15,6 +15,7 @@
   - [4. SOCKS5 Proxy Implementation](#4-socks5-proxy-implementation)
 - [Supported Protocols](#supported-protocols)
 - [CI platform coverage](#ci-platform-coverage)
+- [Protocol coverage matrix](#protocol-coverage-matrix)
 - [Usage Examples](#usage-examples)
   - [Echo Server & Client (KCP / QUIC / TCP / RUDP)](#echo-server--client-kcp--quic--tcp--rudp)
   - [SOCKS5 Server with Password Auth](#socks5-server-with-password-auth)
@@ -52,7 +53,7 @@ type Conn interface {
 
 ### 2. Reliable Frame Manager (`FrameMgr`)
 
-`FrameMgr` is the underlying engine for custom reliable protocols (`rudp`, `ricmp`, and `rdns`). It implements:
+`FrameMgr` is the underlying engine for custom reliable protocols (`rudp`, `ricmp`, `rdns`, and `faketcp`). It implements:
 - **Sliding Window ARQ**: Packet sequencing with wrap-around-aware ring indexing (`sendIdRank`), selective ACKs, and hole-targeted retransmission requests (`reqmap`).
 - **Dynamic Compression**: Automatic inline payload compression using **Zstd** when payload size exceeds configurable thresholds.
 - **Keep-Alive & RTT Tracking**: Periodic ping/pong and heartbeat messages to track latency and detect stale connections.
@@ -83,6 +84,7 @@ Standard-compliant implementation of **RFC 1928** and **RFC 1929**:
 | **`quic`** | Reliable | Modern multiplexed transport (`quic-go`) with single-stream abstraction and explicit UDP socket lifecycle. | UDP Datagram |
 | **`rudp`** | Reliable | Lightweight custom reliable UDP powered by `FrameMgr` and `BBCongestion` (uses `sendmmsg` batching on Linux). | UDP Datagram |
 | **`ricmp`** | Reliable | Covert reliable transport over ICMP Echo packets (requires `CAP_NET_RAW` privileges). | Raw ICMP Socket |
+| **`faketcp`** | Reliable | FrameMgr ARQ (the rudp stack) carried under a real TCP header so the on-wire IP protocol is TCP, not UDP. Linux raw `IPPROTO_TCP` sockets require `CAP_NET_RAW`. Kernel RSTs for these ports are ignored; drop outbound RST to hide them from the path. Windows/macOS: `NewConn` works, `Dial`/`Listen` return an error. | Raw TCP Socket |
 | **`rhttp`** | Reliable | Reliable bi-directional data tunnel layered over repeated HTTP requests with connection pooling and server timeouts. | HTTP / TCP |
 | **`rdns`** | Reliable | FrameMgr ARQ tunnel over DNS queries/responses (TXT or NULL). Tiny CutSize; optional AES-GCM PSK. DNS metadata stays visible. | UDP DNS |
 | **`wss`** | Reliable | Verified TLS WebSocket byte stream; configurable CA, certificate, hostname and path. [API and runnable example](#wss-byte-stream-transport). | TLS / TCP |
@@ -96,9 +98,9 @@ privileged or kernel-dependent feature works on every OS. Native jobs use `-race
 on all three targets (supported by Go); selectors must run real tests and any
 skipped test fails the entry. Matrix jobs use `fail-fast: false`.
 
-| Platform / runner | TCP, UDP, RUDP, KCP, QUIC | RHTTP (H1/H2C) | WSS | RDNS | RICMP / privileges |
+| Platform / runner | TCP, UDP, RUDP, KCP, QUIC | RHTTP (H1/H2C) | WSS | RDNS | RICMP / FAKETCP / privileges |
 |---|---|---|---|---|---|
-| Linux AMD64 / `ubuntu-latest` | Race integration | Race integration | All WSS tests | All RDNS tests incl. weak links | Privileged IPv4/IPv6 + ping-dgram; `CAP_NET_RAW` via `setcap` (sudo fallback), `ping_group_range` |
+| Linux AMD64 / `ubuntu-latest` | Race integration | Race integration | All WSS tests | All RDNS tests incl. weak links | Privileged IPv4/IPv6 + ping-dgram; `CAP_NET_RAW` via `setcap` (sudo fallback), `ping_group_range`. FAKETCP raw TCP IPv4/IPv6 with the same `CAP_NET_RAW` path (no `ping_group_range`) |
 | Windows AMD64 / `windows-latest` | Native race integration | Native race integration | All WSS tests (race) | All RDNS tests incl. weak links (race) | Explicitly omitted; no raw-socket coverage promised |
 | macOS ARM64 / `macos-latest` | Native race integration | Native race integration | All WSS tests (race) | All RDNS tests incl. weak links (race) | Explicitly omitted; no Linux `setcap`/`sysctl` setup |
 | Linux ARM64 / `ubuntu-24.04-arm` | Native race integration | Native race integration | All WSS tests (race) | All RDNS tests incl. weak links (race) | Explicitly omitted; privileged coverage stays on Linux AMD64 |
@@ -120,6 +122,29 @@ protocol checks, nightly fuzzing, and s390x Big Endian checks remain in place.
 Runner labels: [GitHub-hosted runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 Race support: [Go race detector requirements](https://go.dev/doc/articles/race_detector#Requirements).
 
+## Protocol coverage matrix
+
+Every protocol returned by `SupportProtos()` / `NewConn` must appear in this matrix. The checked-in source of truth is `protocol_coverage_test.go` (`protocolCoverageMatrix`). `TestProtocolCoverageMatrix` fails if that table drifts from `SupportProtos()`, `.github/workflows/protocols.yml`, `scripts/test-portable.py`, or benchmark registration — so a new protocol cannot be omitted silently.
+
+`go.yml` (and `race-slow`) run the matrix test as part of `./network`. The portable cross-platform gate also runs `^TestProtocolCoverage`. Privileged raw protocols stay on Linux AMD64 only.
+
+| Protocol | Reliable | `protocols.yml` (Linux AMD64) | `test-portable.py` | 60s WAN bench | Impairment path | Notes |
+|---|---|---|---|---|---|---|
+| **`tcp`** | yes | `TestTcpListenCloseJoinEcho` (unprivileged) | yes | no | `tc-tcp` (also a userspace TCP rate proxy for bandwidth saturation) | Kernel TCP baseline; deliberately omitted from the 2026-09-19 WAN table. No published WAN numbers. |
+| **`udp`** | no | `TestUdpCloseJoinEcho` | yes | no | — | Unreliable datagram. |
+| **`rudp`** | yes | `TestRudpAcceptImmediateReadWrite` | yes | yes | userspace UDP netem proxy | Numbers in the 2026-09-19 table. |
+| **`kcp`** | yes | `TestKcp(AcceptImmediateReadWrite\|FecLoopback)` | yes | yes | userspace UDP netem proxy | Numbers in the 2026-09-19 table. |
+| **`quic`** | yes | `TestQuicAcceptImmediateReadWrite` | yes | yes | userspace UDP netem proxy | Numbers in the 2026-09-19 table. |
+| **`rhttp`** | yes | `TestRhttpH(1\|2C)ReusesConnection` | yes | yes | kernel `tc netem` by TCP port (userspace TCP rate proxy when rate-only) | Numbers in the 2026-09-19 table. |
+| **`wss`** | yes | `^TestWss` (generated local certs) | yes | no | could use `tc-tcp`, but Listen needs a TLS certificate the generic WAN harness does not install | `BenchmarkWssLoopbackThroughput` (loopback, no WAN netem). No published WAN numbers. |
+| **`rdns`** | yes | `^TestRdns` (includes weak-network) | yes | no | — (must not fall through to the UDP netem default) | DNS tunnel (tiny CutSize, client polling) is not a fair WAN bulk comparison. `BenchmarkRdnsLoopbackThroughput` is the focused hook. No published WAN numbers. |
+| **`ricmp`** | yes | Privileged IPv4/IPv6 immediate I/O + `DgramClientIPv4` | **no** | yes | kernel `tc netem` by ICMP protocol | Numbers in the 2026-09-19 table. Linux AMD64 `CAP_NET_RAW` only. |
+| **`faketcp`** | yes | Privileged IPv4/IPv6 immediate I/O + `RejectForeignPacket` + `ReliableLargeEcho` | **no** | yes | kernel `tc netem` by TCP port (raw `IPPROTO_TCP`, **not** a kernel TCP socket and **not** a userspace TCP or UDP proxy) | Wired into `BenchmarkReliableThroughput`; no published numbers yet. Linux AMD64 `CAP_NET_RAW` only. |
+
+IPv6 loopback helpers in `ipv6_test.go` cover `tcp`, `udp`, `rudp`, `kcp`, `quic`, and `rhttp`. `ricmp` and `faketcp` have their own privileged IPv6 tests in the protocols matrix. `wss` and `rdns` IPv6 loopback is not in that shared helper (their protocol selectors cannot skip, so a missing IPv6 loopback would fail the portable gate).
+
+Full-suite coverage, lint, full race, nightly fuzz, and Big Endian checks remain separate workflows. Bandwidth saturation (`TestReliableBandwidthSaturation`) is an opt-in long test and is not a substitute for the matrix above.
+
 ## Usage Examples
 
 ### Echo Server & Client (KCP / QUIC / TCP / RUDP)
@@ -133,7 +158,7 @@ import (
 )
 
 func main() {
-	proto := "kcp" // easily switch to "tcp", "rudp", "quic", etc.
+	proto := "kcp" // easily switch to "tcp", "rudp", "quic", "faketcp", etc.
 
 	// 1. Listen
 	serverDriver, _ := network.NewConn(proto)
@@ -355,7 +380,7 @@ is not client authorization.
 
 ## Reliable Protocol Download Throughput Benchmark
 
-Measures single-connection download throughput (**rudp → kcp → quic → rhttp → ricmp**) in MB/s under simulated real-world wide-area network impairments.
+Measures single-connection download throughput for every protocol marked `WANBench` in the [coverage matrix](#protocol-coverage-matrix) (**rudp → kcp → quic → rhttp → ricmp → faketcp**) in MB/s under simulated real-world wide-area network impairments.
 
 ### Methodology
 
@@ -365,7 +390,7 @@ Measures single-connection download throughput (**rudp → kcp → quic → rhtt
 4. Sustained test duration: **60 seconds**.
 5. Metric: `MB/s = verified_bytes / 60 / (1024 * 1024)`.
 
-*Note: `FrameMgr` is an internal engine for rudp/ricmp and is not measured independently. Raw `tcp` is omitted. `ricmp` requires `CAP_NET_RAW`.*
+*Note: `FrameMgr` is an internal engine for rudp/ricmp/rdns/faketcp and is not measured independently. Raw `tcp` and `wss` are omitted from this 60s WAN comparison (see the [coverage matrix](#protocol-coverage-matrix)). `rdns` has a focused loopback bench instead, because a DNS tunnel is not a fair bulk-download comparison. `ricmp` and `faketcp` require `CAP_NET_RAW`.*
 
 ### Simulated Link Conditions
 
@@ -376,7 +401,7 @@ Measures single-connection download throughput (**rudp → kcp → quic → rhtt
 | Packet Loss | 0% / 10% / 50% |
 | Payload Chunk | Fixed 1024 bytes (integrity verified) |
 | Duration | 60s |
-| Impairment Simulation | `rudp` / `kcp` / `quic`: User-space **UDP** netem proxy; `rhttp`: Kernel **tc netem** (TCP port filtered); `ricmp`: Kernel **tc netem** (ICMP protocol filtered) |
+| Impairment Simulation | `rudp` / `kcp` / `quic`: User-space **UDP** netem proxy; `rhttp`: Kernel **tc netem** (TCP port filtered); `ricmp`: Kernel **tc netem** (ICMP protocol filtered); `faketcp`: Kernel **tc netem** (TCP port filtered on raw `IPPROTO_TCP` packets, not a kernel TCP socket) |
 
 *Dependencies: `iproute-tc`, `kernel-modules-extra` (`sch_netem`), root privileges required. tc netem configured with `limit 100000` to prevent unintended buffer exhaustion.*
 
@@ -386,9 +411,14 @@ Measures single-connection download throughput (**rudp → kcp → quic → rhtt
 # Run all reliable throughput benchmarks:
 go test ./network/ -run='^$' -bench=BenchmarkReliableThroughput -benchtime=1x -timeout 90m -benchmem
 
-# Run ricmp or rhttp individually:
+# Run ricmp, rhttp, or faketcp individually:
 go test ./network/ -run='^$' -bench=BenchmarkReliableThroughput/ricmp -benchtime=1x -timeout 30m
 go test ./network/ -run='^$' -bench=BenchmarkReliableThroughput/rhttp -benchtime=1x -timeout 30m
+go test ./network/ -run='^$' -bench=BenchmarkReliableThroughput/faketcp -benchtime=1x -timeout 30m
+
+# Focused loopback benches for protocols not in the 60s WAN comparison:
+go test ./network/ -run='^$' -bench=BenchmarkRdnsLoopbackThroughput -benchtime=1x -timeout 5m
+go test ./network/ -run='^$' -bench=BenchmarkWssLoopbackThroughput -benchtime=1x -timeout 5m
 ```
 
 ### FrameMgr / BBCongestion microbenchmarks
@@ -422,8 +452,19 @@ benchstat old.txt new.txt
 | **`rhttp`** | 0.08 | 0.06 | *Skip* |
 | **`ricmp`** | 5.07 | 2.51 | 0.00 |
 
+This table is the published 2026-09-19 run and is left unchanged. Protocols that have since been added to the harness, or that are registered in the [coverage matrix](#protocol-coverage-matrix) but not in this WAN comparison, have **no published numbers yet**:
+
+| Protocol | Status |
+|---|---|
+| **`faketcp`** | In `BenchmarkReliableThroughput` (tc-tcp on raw `IPPROTO_TCP`). No published MB/s yet. |
+| **`rdns`** | Not in the 60s WAN comparison (DNS tunnel bottleneck). Use `BenchmarkRdnsLoopbackThroughput`. No published MB/s yet. |
+| **`wss`** | Not in the 60s WAN comparison (TLS fixture). Use `BenchmarkWssLoopbackThroughput`. No published MB/s yet. |
+| **`tcp`** | Intentionally omitted from this WAN comparison (kernel baseline). No published WAN MB/s. |
+| **`udp`** | Unreliable; not a download-throughput protocol. |
+
 - **`rhttp @ 50%`**: Skipped due to handshake timeouts on short HTTP request cycles under extreme packet loss.
 - **`ricmp`**: Uses `FrameMgr` identical to `rudp`, but supports unidirectional ICMP downstream push; impaired via kernel `tc netem`.
+- **`faketcp`**: Uses the same `FrameMgr` ARQ as `rudp`, carried under a real TCP header. Impairment is kernel `tc netem` on TCP ports; do not compare unpublished runs against the table above.
 
 ### Key Takeaways
 
@@ -444,8 +485,11 @@ after Close/terminal timeout, explicitly Dial again to create a fresh session;
 old byte streams are not resumed. The regression also verifies fresh-session
 redial and that writes to a closed stream fail.
 
-The `Protocols` CI workflow has named tcp/udp/rudp/kcp/quic/rhttp/wss/rdns/ricmp
-matrix entries. RDNS includes the weak-network regression; WSS uses generated
-local test certificates. Every entry checks that real tests ran and passed,
-rejecting empty selectors and skips. Raw ICMP runs with CAP_NET_RAW (IPv4/IPv6).
+The `Protocols` CI workflow has named tcp/udp/rudp/kcp/quic/rhttp/wss/rdns/ricmp/faketcp
+matrix entries, kept in lockstep with the [coverage matrix](#protocol-coverage-matrix)
+(`protocol_coverage_test.go`). RDNS includes the weak-network regression; WSS uses
+generated local test certificates; FAKETCP's privileged entry includes the large echo.
+Every entry checks that real tests ran and passed, rejecting empty selectors and skips.
+Raw ICMP and raw TCP (`faketcp`) run with CAP_NET_RAW (IPv4/IPv6) on Linux AMD64 only;
+they are not added to the portable cross-platform gate.
 Full-suite coverage, lint, full race and Big Endian checks remain separate.

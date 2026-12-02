@@ -20,7 +20,7 @@ Each module contains its own dedicated, detailed documentation. Click any module
 
 | Module | Description | Documentation |
 |---|---|---|
-| **[`network`](network/)** | Unified multi-protocol connection abstraction (`Conn` supporting TCP, UDP, KCP, QUIC, RUDP, RICMP, RHTTP), sliding window framing (`FrameMgr`), adaptive congestion control (`BBCongestion`), and standard SOCKS5 proxy. | [English](network/README.md) \| [中文](network/README_ZH.md) |
+| **[`network`](network/)** | Unified multi-protocol connection abstraction (`Conn` supporting TCP, UDP, KCP, QUIC, RUDP, RICMP, RHTTP, FAKETCP), sliding window framing (`FrameMgr`), adaptive congestion control (`BBCongestion`), and standard SOCKS5 proxy. | [English](network/README.md) \| [中文](network/README_ZH.md) |
 | **[`lru`](lru/)** | Generic-based LRU caches, multi-sharded low-contention `LRUMultiCache`, and single-flight request-merging `LRUResourceCache`. | [English](lru/README.md) \| [中文](lru/README_ZH.md) |
 | **[`thread`](thread/)** | Hierarchical goroutine trees (`Group`) with cascading cancellation, CPU-bound batch worker pools (`TaskPool`), and channel-backed thread pools (`ThreadPool`). | [English](thread/README.md) \| [中文](thread/README_ZH.md) |
 | **[`pool`](pool/)** | Reusable object pool (`Pool`) for GC reduction and channel-based token resource pools (`TokenPool`) for rate limiting and concurrency slots. | [English](pool/README.md) \| [中文](pool/README_ZH.md) |
@@ -101,7 +101,7 @@ import (
 )
 
 func main() {
-	// Easily switch protocols: "tcp", "udp", "kcp", "quic", "rudp", "ricmp", "rhttp", "rdns"
+	// Easily switch protocols: "tcp", "udp", "kcp", "quic", "rudp", "ricmp", "rhttp", "rdns", "wss", "faketcp"
 	proto := "kcp"
 
 	// 1. Server listens

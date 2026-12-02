@@ -22,6 +22,9 @@ ENTRIES = [
     ("rhttp", ["./network"], "^TestRhttpH(1|2C)ReusesConnection$"),
     ("wss", ["./network"], "^TestWss"),
     ("rdns", ["./network"], "^TestRdns"),
+    # Fail closed if SupportProtos(), protocols.yml, this file, or bench
+    # registration drift. Not a Conn protocol; the Go matrix test checks us.
+    ("protocol-coverage", ["./network"], "^TestProtocolCoverage"),
 ]
 
 

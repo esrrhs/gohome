@@ -2,6 +2,7 @@ package network
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -14,13 +15,17 @@ import (
 	"time"
 )
 
-// 可靠协议下载吞吐：按协议顺序测 rudp → kcp → quic → rhttp → ricmp。
+// 可靠协议下载吞吐：协议列表来自 protocolCoverageMatrix 中 WANBench=true 的行
+//（当前为 rudp → kcp → quic → rhttp → ricmp → faketcp）。
 //
 //	server: 不停 Write 同一块 1024 字节
 //	client: 不停 Read，凑满 1024 后校验内容，累计字节
 //	跑满 duration 后停，吞吐 = 校验通过字节 / duration / (1024*1024)  → MB/s
 //
-// rudp/kcp/quic：用户态 UDP netem；rhttp/ricmp：内核 tc netem（lo；TCP 按端口 / ICMP 按协议）。
+// 损伤路径也由矩阵决定，禁止未知协议落入默认 UDP 代理：
+// rudp/kcp/quic：用户态 UDP netem；rhttp：内核 tc netem（按 TCP 端口）；
+// ricmp：内核 tc netem（按 ICMP 协议）；faketcp：内核 tc netem（按 TCP 端口，
+// 原始 IPPROTO_TCP，不是内核 TCP 套接字，也不能走用户态 TCP 代理）。
 //
 //	go test ./network/ -run='^$' -bench=BenchmarkReliableThroughput -benchtime=1x -timeout 90m
 
@@ -81,8 +86,11 @@ func BenchmarkReliableThroughput(b *testing.B) {
 		{"loss10%", 0.10},
 		{"loss50%", 0.50},
 	}
-	// 按协议顺序：每种协议跑完所有丢包场景再下一个。
-	protos := []string{"rudp", "kcp", "quic", "rhttp", "ricmp"}
+	// 按协议顺序：每种协议跑完所有丢包场景再下一个。列表由覆盖矩阵驱动。
+	protos := wanThroughputProtocols()
+	if len(protos) == 0 {
+		b.Fatal("wanThroughputProtocols() is empty; protocolCoverageMatrix is the source of truth")
+	}
 
 	for _, proto := range protos {
 		for _, cs := range cases {
@@ -147,38 +155,45 @@ func runFixedPayloadDownloadWithSpec(proto string, cs channelSpec, duration time
 	dialAddr := backend
 	var stopNetem func()
 	rateOnly := cs.rateBps > 0 && cs.oneWayDelay == 0 && cs.loss == 0
-	switch proto {
-	case "tcp":
+	needImpair := cs.rateBps > 0 || cs.oneWayDelay > 0 || cs.loss > 0
+	impairment, allowTCPProxy, pathOK := protocolBenchPath(proto)
+	if !pathOK {
+		return 0, 0, fmt.Errorf("protocol %q is not in protocolCoverageMatrix; refusing to guess an impairment path", proto)
+	}
+	switch impairment {
+	case benchImpairTCTCP:
+		// faketcp is raw IPPROTO_TCP: tc u32 sport/dport filters still apply,
+		// but a userspace kernel-TCP proxy cannot sit on the path.
 		switch {
-		case rateOnly:
+		case rateOnly && allowTCPProxy:
 			dialAddr, stopNetem, err = startTCPRateProxy(backend, cs.rateBps)
-		case cs.rateBps > 0 || cs.oneWayDelay > 0 || cs.loss > 0:
+		case needImpair:
 			var port int
 			port, err = tcpPortOf(backend)
 			if err == nil {
 				stopNetem, err = startLoTCNetemTCP(port, cs.oneWayDelay, cs.loss, cs.rateBps)
 			}
 		}
-	case "rhttp":
-		switch {
-		case rateOnly:
-			dialAddr, stopNetem, err = startTCPRateProxy(backend, cs.rateBps)
-		case cs.rateBps > 0 || cs.oneWayDelay > 0 || cs.loss > 0:
-			var port int
-			port, err = tcpPortOf(backend)
-			if err == nil {
-				stopNetem, err = startLoTCNetemTCP(port, cs.oneWayDelay, cs.loss, cs.rateBps)
-			}
-		}
-	case "ricmp":
+	case benchImpairTCICMP:
 		dialAddr = "127.0.0.1"
-		if cs.rateBps > 0 || cs.oneWayDelay > 0 || cs.loss > 0 {
+		if needImpair {
 			stopNetem, err = startLoTCNetemICMP(cs.oneWayDelay, cs.loss, cs.rateBps)
 		}
-	default:
+	case benchImpairUDPProxy:
 		var proxyAddr string
 		proxyAddr, stopNetem, err = startUDPNetemProxy(backend, cs, seed)
 		dialAddr = proxyAddr
+	default:
+		if needImpair {
+			reason := ""
+			if row, ok := protocolCoverageByName()[proto]; ok {
+				reason = row.WANSkipReason
+			}
+			if reason == "" {
+				reason = "no impairment path is registered"
+			}
+			return 0, 0, fmt.Errorf("protocol %q is not wired for link impairment: %s", proto, reason)
+		}
 	}
 	if err != nil {
 		return 0, 0, err
@@ -313,6 +328,11 @@ func configureBenchConn(c Conn) error {
 		cfg.ResendTimems = 800
 		cfg.ConnectTimeoutMs = 60000
 		rc.SetConfig(cfg)
+	case *FaketcpConn:
+		cfg := DefaultFaketcpConfig()
+		cfg.ResendTimems = 800
+		cfg.ConnectTimeoutMs = 60000
+		rc.SetConfig(cfg)
 	}
 	return nil
 }
@@ -341,6 +361,12 @@ func connListenAddr(ln Conn) (string, error) {
 		return c.listener.listenerconn.Addr().String(), nil
 	case *RicmpConn:
 		return "127.0.0.1", nil
+	case *FaketcpConn:
+		addr := c.ListenerAddr()
+		if addr == "" {
+			return "", fmt.Errorf("faketcp listener empty")
+		}
+		return addr, nil
 	default:
 		info := ln.Info()
 		if i := strings.Index(info, "--"); i >= 0 {
@@ -577,17 +603,44 @@ func isEnvironmentUnavailable(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, errFaketcpUnsupported) {
+		return true
+	}
 	s := strings.ToLower(err.Error())
 	return isPermissionUnavailable(err) ||
 		strings.Contains(s, "tc not found") ||
-		strings.Contains(s, "no such file or directory")
+		strings.Contains(s, "no such file or directory") ||
+		strings.Contains(s, "executable file not found") ||
+		strings.Contains(s, "modprobe") ||
+		strings.Contains(s, "cap_net_raw")
+}
+
+func TestIsEnvironmentUnavailable(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{fmt.Errorf("payload mismatch"), false},
+		{fmt.Errorf("Accept timeout"), false},
+		{errFaketcpUnsupported, true},
+		{fmt.Errorf("faketcp raw socket: %w (requires root/CAP_NET_RAW)", fmt.Errorf("socket: operation not permitted")), true},
+		{fmt.Errorf(`modprobe sch_netem: exec: "modprobe": executable file not found in $PATH ()`), true},
+		{fmt.Errorf("tc not found (install iproute-tc): file not found"), true},
+	}
+	for _, tc := range cases {
+		got := isEnvironmentUnavailable(tc.err)
+		if got != tc.want {
+			t.Errorf("isEnvironmentUnavailable(%v)=%v, want %v", tc.err, got, tc.want)
+		}
+	}
 }
 
 func TestReliableThroughputSmoke(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short")
 	}
-	for _, proto := range []string{"rudp", "kcp", "quic", "rhttp", "ricmp"} {
+	for _, proto := range wanThroughputProtocols() {
 		proto := proto
 		t.Run(proto+"/loss0%", func(t *testing.T) {
 			mbps, total, err := runFixedPayloadDownload(proto, 0, 10*time.Second, 1)

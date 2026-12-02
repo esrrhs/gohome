@@ -25,6 +25,7 @@ Conn 提供网络连接的抽象和具体实现，支持多种网络协议的连
 - RHTTP
 - RDNS
 - WSS
+- FAKETCP
 */
 
 // Conn 接口定义了网络连接的基本操作。
@@ -62,6 +63,8 @@ func NewConn(proto string) (Conn, error) {
 		return &RdnsConn{config: DefaultRdnsConfig()}, nil
 	} else if proto == "wss" {
 		return &WssConn{}, nil
+	} else if proto == "faketcp" {
+		return &FaketcpConn{config: DefaultFaketcpConfig()}, nil
 	}
 	return nil, errors.New("undefined proto " + proto)
 }
@@ -77,6 +80,7 @@ func SupportReliableProtos() []string {
 	ret = append(ret, "rhttp")
 	ret = append(ret, "rdns")
 	ret = append(ret, "wss")
+	ret = append(ret, "faketcp")
 	return ret
 }
 

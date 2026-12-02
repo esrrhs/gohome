@@ -20,7 +20,7 @@ GoHome 是一个功能完备、开箱即用的 Go 语言通用基础设施与核
 
 | 模块名称 | 核心功能简介 | 文档链接 |
 |---|---|---|
-| **[`network`](network/)** | 统一多协议连接抽象（`Conn` 支持 TCP、UDP、KCP、QUIC、RUDP、RICMP、RHTTP）、滑动窗口分帧管理（`FrameMgr`）、自适应拥塞控制（`BBCongestion`）与标准 SOCKS5 代理。 | [中文](network/README_ZH.md) \| [English](network/README.md) |
+| **[`network`](network/)** | 统一多协议连接抽象（`Conn` 支持 TCP、UDP、KCP、QUIC、RUDP、RICMP、RHTTP、FAKETCP）、滑动窗口分帧管理（`FrameMgr`）、自适应拥塞控制（`BBCongestion`）与标准 SOCKS5 代理。 | [中文](network/README_ZH.md) \| [English](network/README.md) |
 | **[`lru`](lru/)** | 基于泛型的经典 LRU 缓存、低锁竞争多分片 `LRUMultiCache`，以及带请求合并防击穿的资源缓存 `LRUResourceCache`。 | [中文](lru/README_ZH.md) \| [English](lru/README.md) |
 | **[`thread`](thread/)** | 支持级联取消的树状父子协程组（`Group`）、CPU 密集型批量任务池（`TaskPool`），以及带负载统计的多通道线程池（`ThreadPool`）。 | [中文](thread/README_ZH.md) \| [English](thread/README.md) |
 | **[`pool`](pool/)** | 降低 GC 压力的通用对象复用池（`Pool`），以及基于通道构建的并发限流与槽位令牌池（`TokenPool`）。 | [中文](pool/README_ZH.md) \| [English](pool/README.md) |
@@ -96,7 +96,7 @@ import (
 )
 
 func main() {
-	// 可随时切换任意协议: "tcp", "udp", "kcp", "quic", "rudp", "ricmp", "rhttp", "rdns"
+	// 可随时切换任意协议: "tcp", "udp", "kcp", "quic", "rudp", "ricmp", "rhttp", "rdns", "wss", "faketcp"
 	proto := "kcp"
 
 	// 1. 服务端监听
