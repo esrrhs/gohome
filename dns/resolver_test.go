@@ -18,12 +18,12 @@ func TestResolver_DefaultConfig(t *testing.T) {
 		t.Fatalf("failed to create resolver: %v", err)
 	}
 
-	// 1. 直连顶级域/域名命中判定
-	if r.directDomains.Has("baidu.com") != true {
-		t.Errorf("expected baidu.com to be direct")
+	// 1. 本包不再内置任何国家/地区域名表：默认配置下没有直连域名
+	if r.directDomains.Has("baidu.com") {
+		t.Errorf("expected no built-in direct domains")
 	}
-	if r.directDomains.Has("gov.cn") != true {
-		t.Errorf("expected gov.cn to be direct")
+	if r.directDomains.Has("gov.cn") {
+		t.Errorf("expected no built-in direct TLDs")
 	}
 
 	// 2. 直连 CIDR 判定
