@@ -191,12 +191,13 @@ func TestResolver_HotUpdateKeepsBuiltinDefaults(t *testing.T) {
 		t.Fatalf("8.8.8.8 must not be direct")
 	}
 
-	// 更新用户域名后，内置默认直连域名必须仍然命中
+	// 更新用户域名后，上一次传入的域名被全量替换（本包不再内置域名表）
 	r.UpdateDirectDomains([]string{"mycompany.internal"})
-	for _, d := range []string{"mycompany.internal", "baidu.com", "api.weixin.com", "gov.cn"} {
-		if !r.directDomains.Has(d) {
-			t.Fatalf("expected %s to stay direct after UpdateDirectDomains", d)
-		}
+	if !r.directDomains.Has("mycompany.internal") {
+		t.Fatalf("expected mycompany.internal to be direct after UpdateDirectDomains")
+	}
+	if r.directDomains.Has("baidu.com") {
+		t.Fatalf("resolver must not ship built-in direct domains")
 	}
 
 	r.UpdateProxyDomains([]string{"blocked.example"})
