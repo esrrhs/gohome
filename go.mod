@@ -7,7 +7,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/oschwald/geoip2-golang v1.13.0
 	github.com/quic-go/quic-go v0.66.0
 	github.com/xtaci/kcp-go v5.4.20+incompatible
