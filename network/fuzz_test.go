@@ -816,3 +816,73 @@ func FuzzFrameMgrWireRecv(f *testing.F) {
 		}
 	})
 }
+
+// FuzzFakeTCPAcceptSegment targets fakeTCPAcceptSegment: every inbound raw
+// TCP segment hits this path before ports or sessions are matched. Assert:
+//   - failures are clean (no half-parsed header returned);
+//   - accepted segments never carry RST;
+//   - DataOffset stays inside the packet;
+//   - re-accepting the same bytes is deterministic.
+func FuzzFakeTCPAcceptSegment(f *testing.F) {
+	src := net.ParseIP("192.0.2.10")
+	dst := net.ParseIP("192.0.2.20")
+	src6 := net.ParseIP("2001:db8::10")
+	dst6 := net.ParseIP("2001:db8::20")
+
+	addSeed := func(srcIP, dstIP net.IP, sport, dport uint16, seq, ack uint32, flags uint8, payload []byte) {
+		seg, err := encodeFakeTCP(srcIP, dstIP, sport, dport, seq, ack, flags, payload)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(seg)
+	}
+	addSeed(src, dst, 1234, 443, 100, 200, tcpFlagPSH|tcpFlagACK, []byte("hello"))
+	addSeed(src, dst, 40000, 40001, 1, 0, tcpFlagSYN, nil)
+	addSeed(src, dst, 1, 2, 7, 8, tcpFlagSYN|tcpFlagACK, nil)
+	addSeed(src, dst, 9, 10, 0, 0, tcpFlagRST|tcpFlagACK, nil)
+	addSeed(src6, dst6, 1111, 2222, 9, 10, tcpFlagACK, []byte{1, 2, 3})
+	f.Add([]byte{})
+	f.Add([]byte{1, 2, 3})
+	f.Add(bytes.Repeat([]byte{0}, 20))
+	bad, err := encodeFakeTCP(src, dst, 11, 12, 0, 0, tcpFlagACK, []byte("x"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	bad = append([]byte{}, bad...)
+	bad[20] ^= 0xff
+	f.Add(bad)
+
+	f.Fuzz(func(t *testing.T, seg []byte) {
+		if len(seg) > fuzzPktMax {
+			seg = seg[:fuzzPktMax]
+		}
+		for _, pair := range [][2]net.IP{{src, dst}, {src6, dst6}} {
+			h1, err1 := fakeTCPAcceptSegment(pair[0], pair[1], seg)
+			h2, err2 := fakeTCPAcceptSegment(pair[0], pair[1], seg)
+			if (err1 == nil) != (err2 == nil) {
+				t.Fatalf("non-deterministic error: %v vs %v", err1, err2)
+			}
+			if err1 != nil {
+				if h1 != nil || h2 != nil {
+					t.Fatalf("error path returned header: %#v %#v", h1, h2)
+				}
+				continue
+			}
+			if h1 == nil || h2 == nil {
+				t.Fatal("success path returned nil header")
+			}
+			if h1.isRST() {
+				t.Fatal("accepted RST segment")
+			}
+			if h1.DataOffset < tcpMinHeaderLen || h1.DataOffset > len(seg) {
+				t.Fatalf("DataOffset=%d len=%d", h1.DataOffset, len(seg))
+			}
+			if h1.SrcPort != h2.SrcPort || h1.DstPort != h2.DstPort || h1.Seq != h2.Seq || h1.Ack != h2.Ack || h1.Flags != h2.Flags || h1.DataOffset != h2.DataOffset || !bytes.Equal(h1.Payload, h2.Payload) {
+				t.Fatalf("non-deterministic accept: %#v vs %#v", h1, h2)
+			}
+			if !verifyFakeTCPChecksum(pair[0], pair[1], seg) {
+				t.Fatal("accepted segment failed checksum verify")
+			}
+		}
+	})
+}

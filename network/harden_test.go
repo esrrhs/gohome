@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -200,6 +201,15 @@ func TestHardenConnZeroValue(t *testing.T) {
 	}
 	if (&RicmpConn{}).GetConfig() == nil {
 		t.Fatal("RicmpConn.GetConfig should default")
+	}
+	if got := (&FaketcpConn{}).Info(); got != "empty faketcp conn" {
+		t.Fatalf("empty FaketcpConn.Info = %q", got)
+	}
+	if (&FaketcpConn{}).GetConfig() == nil {
+		t.Fatal("FaketcpConn.GetConfig should default")
+	}
+	if err := (&FaketcpConn{}).Close(); err != nil {
+		t.Fatalf("empty FaketcpConn.Close: %v", err)
 	}
 }
 
@@ -4837,5 +4847,227 @@ func TestHardenFrameMgrInBandHeartbeatBackwardsCompatibility(t *testing.T) {
 	buf := fm.GetRecvReadLineBuffer()
 	if string(buf) != string(dataPayload) {
 		t.Fatalf("read %s, want %s", string(buf), string(dataPayload))
+	}
+}
+
+func TestHardenFaketcpEmptyAndErrors(t *testing.T) {
+	c := &FaketcpConn{}
+	if c.Name() != "faketcp" {
+		t.Fatalf("Name=%q", c.Name())
+	}
+	if c.Info() != "empty faketcp conn" {
+		t.Fatalf("Info=%q", c.Info())
+	}
+	if _, err := c.Read(nil); err == nil || !strings.Contains(err.Error(), "read empty buffer") {
+		t.Fatalf("nil Read err=%v", err)
+	}
+	if _, err := c.Write(nil); err == nil || !strings.Contains(err.Error(), "write empty data") {
+		t.Fatalf("nil Write err=%v", err)
+	}
+	if _, err := c.Read(make([]byte, 4)); err == nil || !strings.Contains(err.Error(), "empty conn") {
+		t.Fatalf("empty Read err=%v", err)
+	}
+	if _, err := c.Write([]byte("x")); err == nil || !strings.Contains(err.Error(), "empty conn") {
+		t.Fatalf("empty Write err=%v", err)
+	}
+	lsh := &FaketcpConn{listener: &faketcpConnListener{}}
+	if _, err := lsh.Read(make([]byte, 4)); err == nil || !strings.Contains(err.Error(), "listener can not be read") {
+		t.Fatalf("listener Read err=%v", err)
+	}
+	if _, err := lsh.Write([]byte("x")); err == nil || !strings.Contains(err.Error(), "listener can not be write") {
+		t.Fatalf("listener Write err=%v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Read(make([]byte, 4)); err == nil || !strings.Contains(err.Error(), "read closed conn") {
+		t.Fatalf("closed Read err=%v", err)
+	}
+	if _, err := c.Write([]byte("x")); err == nil || !strings.Contains(err.Error(), "write closed conn") {
+		t.Fatalf("closed Write err=%v", err)
+	}
+	if cfg := c.GetConfig(); cfg == nil || cfg.MaxPacketSize == 0 {
+		t.Fatal("lazy GetConfig failed")
+	}
+	cfg2 := DefaultFaketcpConfig()
+	cfg2.MaxPacketSize = 4242
+	cfg2.Key = "k"
+	c.SetConfig(cfg2)
+	if c.GetConfig().MaxPacketSize != 4242 || c.GetConfig().Key != "k" {
+		t.Fatal("SetConfig/GetConfig mismatch")
+	}
+	if _, err := (&FaketcpConn{}).Accept(); err == nil {
+		t.Fatal("Accept on non-listener must fail")
+	}
+
+	fac := &FaketcpConn{}
+	ln, lerr := fac.Listen("127.0.0.1:0")
+	if runtime.GOOS != "linux" {
+		if lerr != errFaketcpUnsupported {
+			t.Fatalf("Listen on %s err=%v, want errFaketcpUnsupported", runtime.GOOS, lerr)
+		}
+		if _, derr := fac.Dial("127.0.0.1:9"); derr != errFaketcpUnsupported {
+			t.Fatalf("Dial on %s err=%v, want errFaketcpUnsupported", runtime.GOOS, derr)
+		}
+	} else if lerr != nil {
+		// Unprivileged Linux: the error must mention CAP_NET_RAW / permission.
+		if !strings.Contains(lerr.Error(), "CAP_NET_RAW") && !strings.Contains(lerr.Error(), "operation not permitted") && !strings.Contains(lerr.Error(), "permission denied") {
+			t.Fatalf("Listen error %v should mention privilege", lerr)
+		}
+	} else {
+		// Privileged: listener opened; close it and do not Dial a live timeout path here.
+		_ = ln.Close()
+		_ = ln.Close()
+	}
+	if _, err := (&FaketcpConn{}).Listen("example.com:80"); err == nil {
+		t.Fatal("listen with hostname must fail")
+	}
+	if _, err := (&FaketcpConn{}).Dial("127.0.0.1:70000"); err == nil {
+		t.Fatal("dial invalid port must fail")
+	}
+}
+
+func TestHardenFaketcpCloseLockedRecheck(t *testing.T) {
+	cfg := DefaultFaketcpConfig()
+	fc := &FaketcpConn{config: cfg,
+		listenersonny: &faketcpConnListenerSonny{listener: &faketcpConnListener{}}}
+	fc.closelock.Lock()
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = fc.Close()
+		}()
+	}
+	close(start)
+	time.Sleep(150 * time.Millisecond)
+	fc.closelock.Unlock()
+	wg.Wait()
+}
+
+// Whitebox FrameMgr Read/Write/Close against in-memory dialer/sonny groups,
+// mirroring the rudp/ricmp lifecycle tests without needing CAP_NET_RAW.
+func TestHardenFaketcpBufferLifecycle(t *testing.T) {
+	cfg := DefaultFaketcpConfig()
+	cfg.BufferSize = 256
+	newFM := func() *FrameMgr {
+		return NewFrameMgr(cfg.CutSize, cfg.MaxId, cfg.BufferSize, cfg.MaxWin,
+			cfg.ResendTimems, cfg.Compress, cfg.Stat)
+	}
+	stoppedGroup := func() *thread.Group {
+		wg := thread.NewGroup("harden faketcp stopped", nil, nil)
+		wg.Stop()
+		return wg
+	}
+
+	u := &FaketcpConn{config: cfg, dialer: &faketcpConnDialer{fm: newFM(), wg: stoppedGroup()}}
+	if _, err := u.Read(make([]byte, 4)); err == nil || !strings.Contains(err.Error(), "closed conn") {
+		t.Fatalf("empty read exited wg err=%v", err)
+	}
+	n, err := u.Write(make([]byte, 1024))
+	if n != 256 || err == nil {
+		t.Fatalf("partial blocked write n=%d err=%v", n, err)
+	}
+	n, err = u.Write(make([]byte, 8))
+	if n != 0 || err == nil {
+		t.Fatalf("full buffer write n=%d err=%v", n, err)
+	}
+
+	fm := newFM()
+	fm.OnRecvFrame(&Frame{
+		Type: int32(Frame_DATA),
+		Id:   0,
+		Data: &FrameData{Type: int32(FrameData_USER_DATA), Data: []byte("ping")},
+	})
+	fm.Update()
+	rd := &FaketcpConn{config: cfg, dialer: &faketcpConnDialer{fm: fm, wg: stoppedGroup()}}
+	buf := make([]byte, 4)
+	if rn, rerr := rd.Read(buf); rerr != nil || string(buf[:rn]) != "ping" {
+		t.Fatalf("buffered read n=%d err=%v", rn, rerr)
+	}
+	if _, rerr := rd.Read(buf); rerr == nil {
+		t.Fatal("drained read must report closed wg")
+	}
+
+	blockedClose := func(prefill int, p []byte) int {
+		wg := thread.NewGroup("harden faketcp live", nil, nil)
+		live := &FaketcpConn{config: cfg, dialer: &faketcpConnDialer{fm: newFM(), wg: wg}}
+		if prefill > 0 {
+			live.dialer.fm.WriteSendBuffer(make([]byte, prefill))
+		}
+		ch := make(chan int, 1)
+		go func() { wN, _ := live.Write(p); ch <- wN }()
+		time.Sleep(250 * time.Millisecond)
+		if err := live.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		select {
+		case wn := <-ch:
+			return wn
+		case <-time.After(3 * time.Second):
+			t.Fatal("blocked write did not unblock")
+			return -1
+		}
+	}
+	if n := blockedClose(0, make([]byte, 1024)); n != 256 {
+		t.Fatalf("partial close write n=%d", n)
+	}
+	if n := blockedClose(256, make([]byte, 16)); n != 0 {
+		t.Fatalf("zero close write n=%d", n)
+	}
+
+	sfm := newFM()
+	sfm.OnRecvFrame(&Frame{
+		Type: int32(Frame_DATA),
+		Id:   0,
+		Data: &FrameData{Type: int32(FrameData_USER_DATA), Data: []byte("pong")},
+	})
+	sfm.Update()
+	sonny := &FaketcpConn{config: cfg,
+		listenersonny: &faketcpConnListenerSonny{fm: sfm, wg: stoppedGroup()}}
+	sbuf := make([]byte, 4)
+	if rn, rerr := sonny.Read(sbuf); rerr != nil || string(sbuf[:rn]) != "pong" {
+		t.Fatalf("sonny buffered read n=%d err=%v", rn, rerr)
+	}
+	if wn, werr := sonny.Write([]byte("ab")); werr != nil || wn != 2 {
+		t.Fatalf("sonny small write n=%d err=%v", wn, werr)
+	}
+
+	efm := newFM()
+	ewg := thread.NewGroup("harden faketcp sonny live", nil, nil)
+	emptySonny := &FaketcpConn{config: cfg,
+		listenersonny: &faketcpConnListenerSonny{fm: efm, wg: ewg, listener: &faketcpConnListener{}}}
+	errc := make(chan error, 1)
+	go func() { _, e := emptySonny.Read(make([]byte, 4)); errc <- e }()
+	time.Sleep(250 * time.Millisecond)
+	if err := emptySonny.Close(); err != nil {
+		t.Fatalf("sonny close: %v", err)
+	}
+	select {
+	case e := <-errc:
+		if e == nil || !strings.Contains(e.Error(), "read closed conn") {
+			t.Fatalf("sonny read after close err=%v", e)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("sonny blocked read did not unblock")
+	}
+
+	lwg := thread.NewGroup("harden faketcp listener", nil, nil)
+	lc := &FaketcpConn{config: cfg, listener: &faketcpConnListener{
+		accept: common.NewChannel(2), wg: lwg,
+	}}
+	s1 := &FaketcpConn{config: cfg, listenersonny: &faketcpConnListenerSonny{listener: lc.listener}}
+	lc.listener.sonny.Store(sonnyKey(net.ParseIP("127.0.0.1"), 1), s1)
+	if err := lc.Close(); err != nil {
+		t.Fatalf("listener close: %v", err)
+	}
+	if _, aerr := lc.Accept(); aerr == nil {
+		t.Fatal("Accept after listener close must fail")
 	}
 }

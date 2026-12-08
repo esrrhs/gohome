@@ -150,7 +150,7 @@ var protocolCoverageMatrix = []protocolCoverage{
 	{
 		Name:                 "faketcp",
 		Reliable:             true,
-		ProtocolsSelector:    `^TestFaketcp(AcceptImmediateReadWrite|AcceptImmediateReadWriteIPv6|RejectForeignPacket|ReliableLargeEcho)$`,
+		ProtocolsSelector:    `^TestFaketcp(AcceptImmediateReadWrite|AcceptImmediateReadWriteIPv6|RejectForeignPacket|ReliableLargeEcho|KeyObfuscationEcho|AcceptUnblocksOnClose|ConnectTimeout)$`,
 		PrivilegedLinuxAMD64: true,
 		WANBench:             true,
 		// Raw IPPROTO_TCP packets have real TCP ports, so kernel tc u32

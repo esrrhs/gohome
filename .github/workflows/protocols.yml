@@ -33,7 +33,7 @@ jobs:
           - protocol: ricmp
             selector: '^TestRicmp(AcceptImmediateReadWrite|AcceptImmediateReadWriteIPv6|DgramClientIPv4)$'
           - protocol: faketcp
-            selector: '^TestFaketcp(AcceptImmediateReadWrite|AcceptImmediateReadWriteIPv6|RejectForeignPacket|ReliableLargeEcho)$'
+            selector: '^TestFaketcp(AcceptImmediateReadWrite|AcceptImmediateReadWriteIPv6|RejectForeignPacket|ReliableLargeEcho|KeyObfuscationEcho|AcceptUnblocksOnClose|ConnectTimeout)$'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
