@@ -115,9 +115,17 @@ func skipWithoutFaketcpRaw(t *testing.T) {
 
 func faketcpEchoOnce(t *testing.T, listen, dial string, msg []byte, timeout time.Duration) {
 	t.Helper()
+	faketcpEchoOnceCfg(t, nil, listen, dial, msg, timeout)
+}
+
+func faketcpEchoOnceCfg(t *testing.T, cfg *FaketcpConfig, listen, dial string, msg []byte, timeout time.Duration) {
+	t.Helper()
 	c, err := NewConn("faketcp")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg != nil {
+		c.(*FaketcpConn).SetConfig(cfg)
 	}
 	ln, err := c.Listen(listen)
 	if err != nil {
@@ -392,5 +400,125 @@ func TestFaketcpAcceptNotListen(t *testing.T) {
 	}
 	if _, err := c.Accept(); err == nil {
 		t.Fatal("Accept on non-listener should fail")
+	}
+}
+
+func TestFaketcpObfuscate(t *testing.T) {
+	// Empty key is a no-op (including empty payload).
+	orig := []byte("hello-faketcp")
+	buf := append([]byte{}, orig...)
+	faketcpObfuscate(buf, "")
+	if !bytes.Equal(buf, orig) {
+		t.Fatalf("empty key mutated data: %q", buf)
+	}
+	faketcpObfuscate(nil, "k")
+	faketcpObfuscate([]byte{}, "k")
+
+	// Repeating XOR must be its own inverse and cycle the key.
+	key := "ab"
+	payload := []byte("0123456789")
+	once := append([]byte{}, payload...)
+	faketcpObfuscate(once, key)
+	if bytes.Equal(once, payload) {
+		t.Fatal("non-empty key should change payload")
+	}
+	if once[0] != payload[0]^'a' || once[1] != payload[1]^'b' || once[2] != payload[2]^'a' {
+		t.Fatalf("XOR cycle mismatch: %v", once[:3])
+	}
+	faketcpObfuscate(once, key)
+	if !bytes.Equal(once, payload) {
+		t.Fatalf("second XOR did not restore payload: %q", once)
+	}
+}
+
+func TestFaketcpKeyObfuscationEcho(t *testing.T) {
+	skipWithoutFaketcpRaw(t)
+	cfg := DefaultFaketcpConfig()
+	cfg.Key = "faketcp-key-xor"
+	faketcpEchoOnceCfg(t, cfg, "127.0.0.1:0", "", []byte("faketcp-key-roundtrip"), 8*time.Second)
+}
+
+func TestFaketcpAcceptUnblocksOnClose(t *testing.T) {
+	skipWithoutFaketcpRaw(t)
+	c, err := NewConn("faketcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := c.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Skipf("faketcp listen unavailable: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := ln.Accept()
+		done <- err
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	if err := ln.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// Double close must stay safe.
+	if err := ln.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Accept should fail after Close")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Accept blocked after Close")
+	}
+}
+
+func TestFaketcpConnectTimeout(t *testing.T) {
+	skipWithoutFaketcpRaw(t)
+
+	// Bind a TCP port so Dial has a valid destination, but nothing speaks
+	// fake TCP — SYN gets no SYN-ACK and Dial must surface connect timeout.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	defer l.Close()
+
+	cfg := DefaultFaketcpConfig()
+	cfg.ConnectTimeoutMs = 200
+	c, err := NewConn("faketcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.(*FaketcpConn).SetConfig(cfg)
+
+	start := time.Now()
+	_, err = c.Dial(addr)
+	if err == nil {
+		t.Fatal("Dial to silent peer must fail")
+	}
+	if !strings.Contains(err.Error(), "connect timeout") {
+		t.Fatalf("Dial err=%v, want connect timeout", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("connect timeout took too long")
+	}
+}
+
+func TestFaketcpDoubleCloseEmpty(t *testing.T) {
+	c := &FaketcpConn{}
+	if err := c.Close(); err != nil {
+		t.Fatalf("empty Close: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("second empty Close: %v", err)
+	}
+	if _, err := c.Read(make([]byte, 4)); err == nil || !strings.Contains(err.Error(), "read closed conn") {
+		t.Fatalf("closed Read err=%v", err)
+	}
+	if _, err := c.Write([]byte("x")); err == nil || !strings.Contains(err.Error(), "write closed conn") {
+		t.Fatalf("closed Write err=%v", err)
 	}
 }

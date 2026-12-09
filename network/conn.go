@@ -42,7 +42,7 @@ type Conn interface {
 	Accept() (Conn, error)
 }
 
-// NewConn 创建一个新的网络连接，支持的协议包括 TCP, UDP, RUDP, RICMP, KCP, QUIC, RHTTP, RDNS 及 WSS。
+// NewConn 创建一个新的网络连接，支持的协议包括 TCP, UDP, RUDP, RICMP, KCP, QUIC, RHTTP, RDNS, WSS 及 FAKETCP。
 func NewConn(proto string) (Conn, error) {
 	proto = strings.ToLower(proto)
 	if proto == "tcp" {
