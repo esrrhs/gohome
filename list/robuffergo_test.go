@@ -302,6 +302,28 @@ func TestROBufferFrontInterFromBeginAfterPop(t *testing.T) {
 	}
 }
 
+// Regression for Nightly Fuzz FuzzFrameMgrWireRecv crasher
+// b5637213d1c60059: a negative Dataid reached ROBuffergo.Get, where the
+// ring-offset computation produced a negative index and panicked.
+// Get/Set must reject negative ids cleanly instead.
+func TestROBufferNegativeID(t *testing.T) {
+	rob := NewROBuffer(16, 0, 64)
+	if err := rob.Set(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{-1, -9, -64, -1000, -2147483648} {
+		if err, _ := rob.Get(id); err == nil {
+			t.Fatalf("Get(%d) should fail", id)
+		}
+		if err := rob.Set(id, id); err == nil {
+			t.Fatalf("Set(%d) should fail", id)
+		}
+	}
+	if err, v := rob.Get(0); err != nil || v != 0 {
+		t.Fatalf("Get(0) = %v, %v; want 0, nil", v, err)
+	}
+}
+
 func isIdInRange(recvid int, windowsize int, id int, maxid int) bool {
 	begin := recvid
 	end := recvid + windowsize

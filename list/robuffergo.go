@@ -83,7 +83,7 @@ func (b *ROBuffergo) Get(id int) (error, data interface{}) {
 		return fmt.Errorf("not init"), nil
 	}
 	cur := b.id[b.begin]
-	if id >= b.maxid {
+	if id < 0 || id >= b.maxid {
 		return fmt.Errorf("id out of range %d %d %d", id, cur, b.maxid), nil
 	}
 
@@ -117,7 +117,7 @@ func (b *ROBuffergo) Set(id int, data interface{}) error {
 		return fmt.Errorf("not init")
 	}
 	cur := b.id[b.begin]
-	if id >= b.maxid {
+	if id < 0 || id >= b.maxid {
 		return fmt.Errorf("id out of range %d %d %d", id, cur, b.maxid)
 	}
 
